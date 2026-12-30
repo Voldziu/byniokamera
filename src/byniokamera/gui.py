@@ -14,6 +14,8 @@ from collections.abc import Callable
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from PIL import ImageTk
+
 from byniokamera import messages
 from byniokamera.core import (
     DEFAULT_LIBRARY,
@@ -31,6 +33,7 @@ from byniokamera.core import (
     load_config,
     save_config,
 )
+from byniokamera.icon import draw_icon
 from byniokamera.utils.logger import DEFAULT_LOG_DIR, configure_logging, get_logger
 
 logger = get_logger(__name__)
@@ -57,6 +60,12 @@ class App:
 
     def _build(self) -> None:
         self.root.title(TITLE)
+        try:
+            # The Python process is not inside the .app bundle, so set the Dock icon here.
+            self._icon = ImageTk.PhotoImage(draw_icon(256))
+            self.root.iconphoto(True, str(self._icon))  # noqa: FBT003 - Tk API
+        except tk.TclError:
+            logger.warning("Could not set the window icon", exc_info=True)
         self.root.geometry("560x460")
         self.root.minsize(480, 400)
         style = ttk.Style(self.root)
