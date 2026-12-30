@@ -1,12 +1,34 @@
 """The Library façade: the single entry point used by the CLI and the GUI."""
 
-from pathlib import Path
+import itertools
+import uuid
+from collections.abc import Iterator
+from pathlib import Path, PurePosixPath
 
+from byniokamera.core import fsutil
+from byniokamera.core.index import Index, IndexEntry
+from byniokamera.core.media import scan_tree
+from byniokamera.core.models import (
+    Camera,
+    FailedFile,
+    ImportedFile,
+    ImportReport,
+    KnownFile,
+    MediaFile,
+    ProgressCallback,
+    ScanResult,
+)
+from byniokamera.core.naming import candidate_paths
 from byniokamera.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
 STATE_DIR_NAME = ".byniokamera"
+PART_SUFFIX = ".part"
+
+
+def _no_progress(_done: int, _total: int, _name: str | None) -> None:
+    return None
 
 
 class Library:
@@ -15,6 +37,8 @@ class Library:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.state_dir = root / STATE_DIR_NAME
+        self.index_path = self.state_dir / "index.sqlite"
+        self.lock_path = self.state_dir / "lock"
 
     @classmethod
     def open(cls, root: Path) -> "Library":
@@ -24,3 +48,92 @@ class Library:
         library.state_dir.mkdir(parents=True, exist_ok=True)
         logger.info("Opened library %s", root)
         return library
+
+    # --- scanning -------------------------------------------------------
+
+    def scan(self, camera: Camera) -> ScanResult:
+        """List candidate media (in capture-time order) and skipped files on a Camera."""
+        return scan_tree(camera.dcim, camera.root)
+
+    # --- import ---------------------------------------------------------
+
+    def import_from(
+        self, camera: Camera, on_progress: ProgressCallback | None = None
+    ) -> ImportReport:
+        """Copy every unknown media file from ``camera`` into the Library."""
+        progress = on_progress or _no_progress
+        with fsutil.exclusive_lock(self.lock_path), Index.open(self.index_path) as index:
+            scan = self.scan(camera)
+            report = ImportReport(camera=camera, skipped=list(scan.skipped))
+            total = len(scan.media)
+            created_dirs: list[Path] = []
+            logger.info("Importing %d files from %s", total, camera.root)
+            try:
+                for done, media in enumerate(scan.media):
+                    progress(done, total, media.relative_path)
+                    try:
+                        self._import_one(camera, media, index, report, created_dirs)
+                    except OSError as exc:
+                        logger.exception("Import of %s failed", media.path)
+                        report.failures.append(FailedFile(media.path, str(exc)))
+            finally:
+                fsutil.remove_empty_dirs(created_dirs)
+            progress(total, total, None)
+        logger.info(
+            "Import done: %d new, %d known, %d skipped, %d failed",
+            len(report.imported),
+            len(report.known),
+            len(report.skipped),
+            len(report.failures),
+        )
+        return report
+
+    def _import_one(
+        self,
+        camera: Camera,
+        media: MediaFile,
+        index: Index,
+        report: ImportReport,
+        created_dirs: list[Path],
+    ) -> None:
+        candidates = candidate_paths(media.capture_time, media.path.suffix)
+        first = next(candidates)
+        target_dir = self.root / first.parent
+        fsutil.make_dirs(target_dir, created_dirs)
+        part = target_dir / f"import-{uuid.uuid4().hex}{PART_SUFFIX}"
+        try:
+            digest = fsutil.copy_and_hash(media.path, part)
+            if index.contains(digest):
+                report.known.append(KnownFile(media, digest))
+                return
+            if fsutil.sha256_of(part) != digest:
+                raise OSError(f"verification failed for {media.path}")
+            fsutil.set_file_times(part, media.capture_time)
+            final = self._place(part, itertools.chain([first], candidates))
+            index.add(
+                IndexEntry(
+                    sha256=digest,
+                    size=media.size,
+                    library_path=final.relative_to(self.root).as_posix(),
+                    original_name=media.path.name,
+                    source_path=media.relative_path,
+                    source_volume=camera.name,
+                    capture_time=media.capture_time,
+                    capture_source=media.capture_source,
+                )
+            )
+            report.imported.append(ImportedFile(media, final, digest))
+            logger.info("Imported %s -> %s", media.relative_path, final)
+        finally:
+            part.unlink(missing_ok=True)
+
+    def _place(self, part: Path, candidates: Iterator[PurePosixPath]) -> Path:
+        """Rename ``part`` to the first free candidate; never overwrite."""
+        for relative in candidates:
+            final = self.root / relative
+            try:
+                fsutil.rename_no_replace(part, final)
+            except FileExistsError:
+                continue
+            return final
+        raise AssertionError("unreachable: candidate names are infinite")

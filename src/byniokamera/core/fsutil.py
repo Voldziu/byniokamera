@@ -100,6 +100,27 @@ def copy_and_hash(source: Path, target: Path) -> str:
     return digest.hexdigest()
 
 
+def make_dirs(directory: Path, created: list[Path]) -> None:
+    """Create ``directory`` and missing parents, appending each new one to ``created``."""
+    missing: list[Path] = []
+    current = directory
+    while not current.exists():
+        missing.append(current)
+        current = current.parent
+    for path in reversed(missing):
+        path.mkdir(exist_ok=True)
+        created.append(path)
+
+
+def remove_empty_dirs(directories: list[Path]) -> None:
+    """Remove those of ``directories`` that are empty, deepest first."""
+    for directory in sorted(set(directories), key=lambda path: len(path.parts), reverse=True):
+        try:
+            directory.rmdir()
+        except OSError:
+            continue
+
+
 @contextmanager
 def exclusive_lock(lock_path: Path) -> Iterator[None]:
     """Hold an exclusive, non-blocking ``flock`` on ``lock_path``.
