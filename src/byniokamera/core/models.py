@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ProgressCallback = Callable[[int, int, str | None], None]
 """Called with (done, total, current file name or None when finished)."""
@@ -94,3 +94,47 @@ class ImportReport:
 class ClearResult:
     deleted: list[Path] = field(default_factory=list)
     kept: list[Path] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class LibraryFile:
+    """A media file already in the Library, with its hash and Capture time."""
+
+    path: PurePosixPath  # relative to the Library root
+    sha256: str
+    size: int
+    capture_time: datetime
+    capture_source: CaptureSource
+
+
+@dataclass(frozen=True)
+class PlannedMove:
+    file: LibraryFile
+    target: PurePosixPath  # relative to the Library root
+
+    @property
+    def source(self) -> PurePosixPath:
+        return self.file.path
+
+
+@dataclass
+class ReorganizePlan:
+    """What Reorganize would do; computing it touches nothing."""
+
+    moves: list[PlannedMove] = field(default_factory=list)
+    duplicates: list[PlannedMove] = field(default_factory=list)
+    unchanged: list[LibraryFile] = field(default_factory=list)
+
+    @property
+    def needs_confirmation(self) -> bool:
+        """True when applying would move or rename anything."""
+        return bool(self.moves or self.duplicates)
+
+
+@dataclass
+class ReorganizeResult:
+    moved: int = 0
+    duplicates_moved: int = 0
+    newly_indexed: int = 0
+    journal: Path | None = None
+    failures: list[FailedFile] = field(default_factory=list)

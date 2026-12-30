@@ -6,7 +6,7 @@ import uuid
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
-from byniokamera.core import fsutil
+from byniokamera.core import fsutil, reorganize
 from byniokamera.core.errors import ClearCardRefusedError, InsufficientSpaceError
 from byniokamera.core.index import Index, IndexEntry
 from byniokamera.core.media import is_suspicious, scan_tree
@@ -19,6 +19,8 @@ from byniokamera.core.models import (
     KnownFile,
     MediaFile,
     ProgressCallback,
+    ReorganizePlan,
+    ReorganizeResult,
     ScanResult,
 )
 from byniokamera.core.naming import candidate_paths
@@ -136,6 +138,17 @@ class Library:
             return copy.is_file() and copy.stat().st_size == entry.size
         except OSError:
             return False
+
+    # --- reorganize -----------------------------------------------------
+
+    def plan_reorganize(self, on_progress: ProgressCallback | None = None) -> ReorganizePlan:
+        """Hash and date every media file in the Library; touch nothing."""
+        return reorganize.plan(self.root, STATE_DIR_NAME, on_progress or _no_progress)
+
+    def apply_reorganize(self, plan: ReorganizePlan) -> ReorganizeResult:
+        """Perform ``plan``: move files, write the journal, update the Index."""
+        with fsutil.exclusive_lock(self.lock_path), Index.open(self.index_path) as index:
+            return reorganize.apply(self.root, self.state_dir / "journal", index, plan)
 
     # --- helpers --------------------------------------------------------
 
