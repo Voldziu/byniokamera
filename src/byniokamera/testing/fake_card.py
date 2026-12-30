@@ -1,0 +1,165 @@
+"""Builders for fake Charmera cards, shared by the tests and ``scripts/fake_camera.py``.
+
+Everything here writes real files: JPEGs made with Pillow in three EXIF variants
+and minimal Motion-JPEG AVI files with a correct ``avih`` header.
+"""
+
+import io
+import os
+import struct
+from datetime import datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+
+from byniokamera.core.fsutil import set_birthtime
+
+_EXIF_IFD_POINTER = 0x8769
+_TAG_DATETIME = 0x0132
+_TAG_DATETIME_ORIGINAL = 0x9003
+
+
+class ExifVariant(StrEnum):
+    """Which kind of EXIF block a generated JPEG carries."""
+
+    VALID = "valid"
+    NONE = "none"
+    MALFORMED = "malformed"  # the Charmera's "YYYY:MM:DD:HH:MM:SS"
+
+
+def build_fake_camera(volumes_root: Path, name: str = "Untitled") -> Path:
+    """Create ``<volumes_root>/<name>/DCIM/{PHOTO,VIDEO}`` and return the volume root."""
+    root = volumes_root / name
+    (root / "DCIM" / "PHOTO").mkdir(parents=True, exist_ok=True)
+    (root / "DCIM" / "VIDEO").mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def set_times(path: Path, *, birth: datetime, mtime: datetime | None = None) -> None:
+    """Set the modification date (default: ``birth``) and then the creation date."""
+    modified = (mtime or birth).timestamp()
+    os.utime(path, (modified, modified))
+    set_birthtime(path, birth)
+
+
+def jpeg_bytes(
+    seed: int,
+    *,
+    exif: ExifVariant = ExifVariant.NONE,
+    exif_time: datetime | None = None,
+    size: tuple[int, int] = (32, 24),
+) -> bytes:
+    """Return the bytes of a small, unique JPEG."""
+    color = ((seed * 37) % 256, (seed * 91) % 256, (seed * 53) % 256)
+    image = Image.new("RGB", size, color)
+    buffer = io.BytesIO()
+    options: dict[str, Any] = {"quality": 85, "comment": f"byniokamera-seed-{seed}"}
+    if exif is not ExifVariant.NONE:
+        when = exif_time or datetime(2026, 1, 1, 12, 0, 0)
+        fmt = "%Y:%m:%d %H:%M:%S" if exif is ExifVariant.VALID else "%Y:%m:%d:%H:%M:%S"
+        stamp = when.strftime(fmt)
+        exif_block = Image.Exif()
+        exif_block[_TAG_DATETIME] = stamp
+        exif_block.get_ifd(_EXIF_IFD_POINTER)[_TAG_DATETIME_ORIGINAL] = stamp
+        options["exif"] = exif_block.tobytes()
+    image.save(buffer, "JPEG", **options)
+    return buffer.getvalue()
+
+
+def write_photo(
+    path: Path,
+    *,
+    seed: int,
+    birth: datetime,
+    mtime: datetime | None = None,
+    exif: ExifVariant = ExifVariant.NONE,
+    exif_time: datetime | None = None,
+) -> Path:
+    """Write a JPEG at ``path`` and set its creation/modification dates."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(jpeg_bytes(seed, exif=exif, exif_time=exif_time))
+    set_times(path, birth=birth, mtime=mtime)
+    return path
+
+
+def _chunk(fourcc: bytes, data: bytes) -> bytes:
+    padding = b"\x00" if len(data) % 2 else b""
+    return fourcc + struct.pack("<I", len(data)) + data + padding
+
+
+def _list(kind: bytes, data: bytes) -> bytes:
+    return _chunk(b"LIST", kind + data)
+
+
+def avi_bytes(seed: int, *, frames: int, fps: int = 30) -> bytes:
+    """Return a minimal, valid Motion-JPEG AVI of ``frames`` frames at ``fps``."""
+    width, height = 32, 24
+    frame = jpeg_bytes(seed, size=(width, height))
+    avih = struct.pack(
+        "<14I",
+        round(1_000_000 / fps),  # microseconds per frame
+        len(frame) * fps,  # max bytes per second
+        0,  # padding granularity
+        0x10,  # AVIF_HASINDEX
+        frames,  # total frames
+        0,  # initial frames
+        1,  # streams
+        len(frame),  # suggested buffer size
+        width,
+        height,
+        0,
+        0,
+        0,
+        0,
+    )
+    strh = struct.pack(
+        "<4s4sIHHIIIIIIIIhhhh",
+        b"vids",
+        b"MJPG",
+        0,  # flags
+        0,  # priority
+        0,  # language
+        0,  # initial frames
+        1,  # scale
+        fps,  # rate
+        0,  # start
+        frames,  # length
+        len(frame),  # suggested buffer size
+        -1 & 0xFFFFFFFF,  # quality
+        0,  # sample size
+        0,
+        0,
+        width,
+        height,
+    )
+    strf = struct.pack(
+        "<IiiHH4sIiiII", 40, width, height, 1, 24, b"MJPG", width * height * 3, 0, 0, 0, 0
+    )
+    stream_list = _list(b"strl", _chunk(b"strh", strh) + _chunk(b"strf", strf))
+    hdrl = _list(b"hdrl", _chunk(b"avih", avih) + stream_list)
+    movi_body = b""
+    index = b""
+    for _ in range(frames):
+        offset = 4 + len(movi_body)
+        movi_body += _chunk(b"00dc", frame)
+        index += struct.pack("<4sIII", b"00dc", 0x10, offset, len(frame))
+    body = b"AVI " + hdrl + _list(b"movi", movi_body) + _chunk(b"idx1", index)
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def write_video(
+    path: Path,
+    *,
+    seed: int,
+    birth: datetime,
+    mtime: datetime | None = None,
+    frames: int = 30,
+    fps: int = 30,
+) -> Path:
+    """Write an AVI at ``path`` and set its creation/modification dates."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(avi_bytes(seed, frames=frames, fps=fps))
+    set_times(path, birth=birth, mtime=mtime)
+    return path
