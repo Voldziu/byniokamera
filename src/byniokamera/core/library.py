@@ -6,13 +6,20 @@ import uuid
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
-from byniokamera.core import fsutil, reorganize
-from byniokamera.core.errors import ClearCardRefusedError, InsufficientSpaceError
+from byniokamera.core import clearing, fsutil, reorganize
+from byniokamera.core.errors import (
+    ClearCardRefusedError,
+    InsufficientSpaceError,
+    LibraryUnavailableError,
+)
 from byniokamera.core.index import Index, IndexEntry
 from byniokamera.core.media import is_suspicious, scan_tree
 from byniokamera.core.models import (
     Camera,
+    ClearItem,
+    ClearPlan,
     ClearResult,
+    ClearStatus,
     FailedFile,
     ImportedFile,
     ImportReport,
@@ -46,9 +53,15 @@ class Library:
         self.lock_path = self.state_dir / "lock"
 
     @classmethod
-    def open(cls, root: Path) -> "Library":
-        """Open (creating if needed) the Library at ``root``."""
+    def open(cls, root: Path, *, create: bool = True) -> "Library":
+        """Open the Library at ``root``, creating the folder unless ``create`` is false.
+
+        With ``create=False`` a missing folder (e.g. an unplugged external disk)
+        raises :class:`LibraryUnavailableError` instead of being created.
+        """
         root = root.expanduser().resolve()
+        if not create and not root.is_dir():
+            raise LibraryUnavailableError(root)
         library = cls(root)
         library.state_dir.mkdir(parents=True, exist_ok=True)
         logger.info("Opened library %s", root)
@@ -102,42 +115,41 @@ class Library:
     # --- clear card -----------------------------------------------------
 
     def clear_card(self, report: ImportReport) -> ClearResult:
-        """Delete source files whose content is verifiably in the Library.
+        """Post-import Clear card: delete the Import's Known source files.
 
-        Refused when the Import had failures. A file is deleted only if its hash
-        is in the Index and the Index's Library copy exists with the expected
-        size. Skipped files and directories are never touched.
+        Refused when the Import had failures or was aborted. Works from the report
+        without re-hashing; Skipped files are listed as kept, never deleted.
         """
-        if report.failures or report.aborted:
+        if not report.ok:
             raise ClearCardRefusedError(f"{len(report.failures)} failures in the import")
-        result = ClearResult()
-        with fsutil.exclusive_lock(self.lock_path), Index.open(self.index_path) as index:
-            for source, digest in report.clearable:
-                if not self._has_verified_copy(index, digest):
-                    logger.info("Keeping %s: no verified Library copy", source)
-                    result.kept.append(source)
-                    continue
-                try:
-                    source.unlink()
-                except FileNotFoundError:
-                    continue
-                except OSError:
-                    logger.exception("Could not delete %s", source)
-                    result.kept.append(source)
-                    continue
-                result.deleted.append(source)
-        logger.info("Cleared card: %d deleted, %d kept", len(result.deleted), len(result.kept))
-        return result
+        items = [ClearItem(path, ClearStatus.KNOWN, digest) for path, digest in report.clearable]
+        items += [ClearItem(path, ClearStatus.SKIPPED) for path in report.skipped]
+        return self.apply_clear(ClearPlan(camera=report.camera, items=tuple(items)))
 
-    def _has_verified_copy(self, index: Index, digest: str) -> bool:
-        entry = index.get(digest)
-        if entry is None or entry.library_path is None:
-            return False
-        copy = self.root / entry.library_path
-        try:
-            return copy.is_file() and copy.stat().st_size == entry.size
-        except OSError:
-            return False
+    def plan_clear(
+        self,
+        camera: Camera,
+        *,
+        everything: bool = False,
+        on_progress: ProgressCallback | None = None,
+    ) -> ClearPlan:
+        """Check the Card (hashing media against the Index); touch nothing."""
+        self._require_available()
+        with Index.open(self.index_path) as index:
+            return clearing.plan(
+                camera, index, everything=everything, on_progress=on_progress or _no_progress
+            )
+
+    def apply_clear(self, plan: ClearPlan) -> ClearResult:
+        """Delete the planned files under the Library lock."""
+        self._require_available()
+        with fsutil.exclusive_lock(self.lock_path), Index.open(self.index_path) as index:
+            return clearing.apply(plan, index)
+
+    def _require_available(self) -> None:
+        if not self.root.is_dir() or not self.state_dir.is_dir():
+            logger.error("Library %s is not available", self.root)
+            raise LibraryUnavailableError(self.root)
 
     # --- reorganize -----------------------------------------------------
 

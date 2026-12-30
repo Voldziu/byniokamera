@@ -20,3 +20,11 @@ class InsufficientSpaceError(BynioKameraError):
 
 class ClearCardRefusedError(BynioKameraError):
     """Clearing the Card is not allowed because the Import had failures."""
+
+
+class LibraryUnavailableError(BynioKameraError):
+    """The Library folder (and so the Index) is not reachable, e.g. its disk is unplugged."""
+
+    def __init__(self, path: object) -> None:
+        super().__init__(f"library not available: {path}")
+        self.path = path

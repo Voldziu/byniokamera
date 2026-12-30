@@ -1,7 +1,7 @@
 """Value objects exchanged through the core façade."""
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
@@ -84,16 +84,78 @@ class ImportReport:
 
     @property
     def clearable(self) -> list[tuple[Path, str]]:
-        """Source files (with hashes) that may be deleted from the Card."""
+        """Source files (with hashes) that are Known and may be deleted from the Card."""
         imported = [(item.source.path, item.sha256) for item in self.imported]
         known = [(item.source.path, item.sha256) for item in self.known]
         return imported + known
 
+    @property
+    def ok(self) -> bool:
+        return not self.failures and not self.aborted
+
+
+class ClearStatus(StrEnum):
+    """Why a file on the Card is deleted or kept by a clear."""
+
+    KNOWN = "known"  # content hash is in the Index
+    NOT_IMPORTED = "not-imported"  # a photo or video the Index has never seen
+    SKIPPED = "skipped"  # unsupported file
+    JUNK = "junk"  # ignored macOS helper file (._*, .DS_Store, hidden)
+
+
+@dataclass(frozen=True)
+class ClearItem:
+    path: Path
+    status: ClearStatus
+    sha256: str | None = None
+
+
+@dataclass(frozen=True)
+class ClearPlan:
+    """The result of checking a Card before clearing; computing it touches nothing.
+
+    ``items`` covers every regular file inside DCIM. A normal clear deletes only
+    Known files; a Full clear (``everything``) deletes every file inside DCIM.
+    """
+
+    camera: Camera
+    items: tuple[ClearItem, ...]
+    everything: bool = False
+
+    def with_everything(self, *, everything: bool) -> "ClearPlan":
+        """The same scan viewed as a normal or a Full clear."""
+        return replace(self, everything=everything)
+
+    def count(self, status: ClearStatus) -> int:
+        return sum(1 for item in self.items if item.status is status)
+
+    @property
+    def to_delete(self) -> list[ClearItem]:
+        if self.everything:
+            return list(self.items)
+        return [item for item in self.items if item.status is ClearStatus.KNOWN]
+
+    @property
+    def to_keep(self) -> list[ClearItem]:
+        """Files a normal clear leaves on the Card (ignored junk is not listed)."""
+        if self.everything:
+            return []
+        return [
+            item
+            for item in self.items
+            if item.status in (ClearStatus.NOT_IMPORTED, ClearStatus.SKIPPED)
+        ]
+
+    @property
+    def needs_destructive_confirmation(self) -> bool:
+        """A Full clear that would destroy media never imported into the Library."""
+        return self.everything and self.count(ClearStatus.NOT_IMPORTED) > 0
+
 
 @dataclass
 class ClearResult:
-    deleted: list[Path] = field(default_factory=list)
-    kept: list[Path] = field(default_factory=list)
+    deleted: list[ClearItem] = field(default_factory=list)
+    kept: list[ClearItem] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
