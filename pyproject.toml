@@ -1,0 +1,73 @@
+[project]
+name = "byniokamera"
+version = "0.1.0"
+description = "Import photos and videos from a Kodak Charmera camera into a dated, deduplicated library."
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = ["pillow>=11.0"]
+
+[project.scripts]
+byniokamera = "byniokamera.cli:main"
+byniokamera-gui = "byniokamera.gui:main"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.13",
+    "pre-commit>=4.0",
+    "pytest>=8.3",
+    "ruff>=0.8",
+]
+
+[tool.uv]
+# uv-managed Python builds ship with Tcl/Tk; Homebrew's python@3.13 does not.
+python-preference = "only-managed"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
+
+# --- ruff -------------------------------------------------------------------
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F", "I", "N", "UP", "B", "A", "C4", "SIM", "RET", "ARG", "PTH",
+    "PL", "RUF", "S", "T20", "PT", "TRY", "ERA", "PERF", "FBT", "ISC", "PIE", "Q",
+]
+ignore = [
+    "PLR2004",  # magic values are fine for dates, sizes and header offsets
+    "TRY003",   # long exception messages are fine
+    "S603",     # subprocess calls use fixed argument lists, never a shell
+    "ISC001",   # conflicts with the formatter
+]
+
+[tool.ruff.lint.pylint]
+max-args = 7
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "PLR0913", "FBT001"]
+"scripts/**" = ["T201"]
+"src/byniokamera/cli.py" = ["T201"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+# --- mypy -------------------------------------------------------------------
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+mypy_path = "src"
+files = ["src", "tests"]
+warn_unreachable = true
+
+# --- pytest -----------------------------------------------------------------
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+xfail_strict = true
