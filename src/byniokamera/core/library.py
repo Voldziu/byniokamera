@@ -7,11 +7,12 @@ from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
 from byniokamera.core import fsutil
-from byniokamera.core.errors import InsufficientSpaceError
+from byniokamera.core.errors import ClearCardRefusedError, InsufficientSpaceError
 from byniokamera.core.index import Index, IndexEntry
 from byniokamera.core.media import is_suspicious, scan_tree
 from byniokamera.core.models import (
     Camera,
+    ClearResult,
     FailedFile,
     ImportedFile,
     ImportReport,
@@ -95,6 +96,48 @@ class Library:
             len(report.failures),
         )
         return report
+
+    # --- clear card -----------------------------------------------------
+
+    def clear_card(self, report: ImportReport) -> ClearResult:
+        """Delete source files whose content is verifiably in the Library.
+
+        Refused when the Import had failures. A file is deleted only if its hash
+        is in the Index and the Index's Library copy exists with the expected
+        size. Skipped files and directories are never touched.
+        """
+        if report.failures or report.aborted:
+            raise ClearCardRefusedError(f"{len(report.failures)} failures in the import")
+        result = ClearResult()
+        with fsutil.exclusive_lock(self.lock_path), Index.open(self.index_path) as index:
+            for source, digest in report.clearable:
+                if not self._has_verified_copy(index, digest):
+                    logger.info("Keeping %s: no verified Library copy", source)
+                    result.kept.append(source)
+                    continue
+                try:
+                    source.unlink()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    logger.exception("Could not delete %s", source)
+                    result.kept.append(source)
+                    continue
+                result.deleted.append(source)
+        logger.info("Cleared card: %d deleted, %d kept", len(result.deleted), len(result.kept))
+        return result
+
+    def _has_verified_copy(self, index: Index, digest: str) -> bool:
+        entry = index.get(digest)
+        if entry is None or entry.library_path is None:
+            return False
+        copy = self.root / entry.library_path
+        try:
+            return copy.is_file() and copy.stat().st_size == entry.size
+        except OSError:
+            return False
+
+    # --- helpers --------------------------------------------------------
 
     def _remove_leftover_parts(self) -> None:
         for directory, dirnames, filenames in self.root.walk():
