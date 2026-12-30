@@ -10,6 +10,7 @@ from byniokamera.core import (
     DEFAULT_LIBRARY,
     BynioKameraError,
     Camera,
+    ClearStatus,
     Library,
     camera_at,
     eject,
@@ -41,6 +42,14 @@ def _parser() -> argparse.ArgumentParser:
     clear.add_argument("--clear-card", dest="clear_card", action="store_true", default=None)
     clear.add_argument("--no-clear-card", dest="clear_card", action="store_false")
     import_cmd.add_argument("--no-eject", action="store_true", help="nie wysuwaj aparatu")
+
+    clear_cmd = commands.add_parser("clear", help="wyczyść kartę w aparacie")
+    clear_cmd.add_argument("--source", type=Path, help="katalog aparatu (z folderem DCIM)")
+    clear_cmd.add_argument("--library", type=Path, help="folder biblioteki")
+    clear_cmd.add_argument(
+        "--all", action="store_true", help="usuń wszystko z DCIM, także niezgrane pliki"
+    )
+    clear_cmd.add_argument("--yes", action="store_true", help="nie pytaj o potwierdzenie")
 
     reorganize_cmd = commands.add_parser("reorganize", help="uporządkuj istniejącą bibliotekę")
     reorganize_cmd.add_argument("--library", type=Path, help="folder biblioteki")
@@ -95,21 +104,23 @@ def _print_progress(done: int, total: int, _name: str | None) -> None:
     print(f"\r{done} / {total}", end=end, flush=True)
 
 
-def _cmd_import(args: argparse.Namespace) -> int:
-    if args.source is not None:
-        camera = camera_at(args.source)
+def _resolve_camera(source: Path | None) -> Camera | None:
+    if source is not None:
+        camera = camera_at(source)
         if camera is None:
-            print(f"W {args.source} nie ma folderu DCIM.")
-            return EXIT_ERROR
-    else:
-        cameras = find_cameras()
-        if not cameras:
-            print(f"Nie znaleziono aparatu. {messages.NO_CAMERA}")
-            return EXIT_ERROR
-        chosen = _choose_camera(cameras)
-        if chosen is None:
-            return EXIT_ERROR
-        camera = chosen
+            print(f"W {source} nie ma folderu DCIM.")
+        return camera
+    cameras = find_cameras()
+    if not cameras:
+        print(f"Nie znaleziono aparatu. {messages.NO_CAMERA}")
+        return None
+    return _choose_camera(cameras)
+
+
+def _cmd_import(args: argparse.Namespace) -> int:
+    camera = _resolve_camera(args.source)
+    if camera is None:
+        return EXIT_ERROR
 
     library = Library.open(_library_path(args.library))
     print(f"Zgrywam z {camera.name} do {library.root}")
@@ -126,6 +137,32 @@ def _cmd_import(args: argparse.Namespace) -> int:
     if not args.no_eject:
         print(messages.EJECTED if eject(camera) else messages.EJECT_FAILED)
     return EXIT_PARTIAL if report.failures else EXIT_OK
+
+
+def _cmd_clear(args: argparse.Namespace) -> int:
+    camera = _resolve_camera(args.source)
+    if camera is None:
+        return EXIT_ERROR
+    library = Library.open(_library_path(args.library), create=False)
+    print(messages.CHECKING_CARD)
+    plan = library.plan_clear(camera, everything=args.all, on_progress=_print_progress)
+    if not plan.to_delete:
+        print(messages.NOTHING_TO_CLEAR)
+        return EXIT_OK
+    print(messages.clear_confirmation(plan))
+    if not args.yes:
+        if not _ask(messages.CLEAR_CONFIRM_QUESTION, default=False):
+            print("Anulowano. Nic nie zostało usunięte.")
+            return EXIT_OK
+        not_imported = plan.count(ClearStatus.NOT_IMPORTED)
+        if plan.needs_destructive_confirmation and not _ask(
+            messages.full_clear_warning(not_imported), default=False
+        ):
+            print("Anulowano. Nic nie zostało usunięte.")
+            return EXIT_OK
+    result = library.apply_clear(plan)
+    print(messages.clear_summary(result))
+    return EXIT_OK
 
 
 def _cmd_reorganize(args: argparse.Namespace) -> int:
@@ -152,6 +189,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_cameras()
         if args.command == "import":
             return _cmd_import(args)
+        if args.command == "clear":
+            return _cmd_clear(args)
         return _cmd_reorganize(args)
     except BynioKameraError as error:
         print(messages.error_message(error))

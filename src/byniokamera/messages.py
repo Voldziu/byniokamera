@@ -4,10 +4,13 @@ from byniokamera.core import (
     BynioKameraError,
     Camera,
     ClearCardRefusedError,
+    ClearPlan,
     ClearResult,
+    ClearStatus,
     ImportReport,
     InsufficientSpaceError,
     LibraryBusyError,
+    LibraryUnavailableError,
     ReorganizePlan,
     ReorganizeResult,
 )
@@ -18,6 +21,12 @@ EJECTED = "Możesz odłączyć aparat."
 EJECT_FAILED = "Nie udało się wysunąć aparatu — wysuń go ręcznie (Finder → ⏏)."
 CLOCK_HINT = "Ustaw datę i godzinę w aparacie (menu → ikona kalendarza → SET DATE)."
 CHOOSE_CAMERA = "Podłączono kilka aparatów. Wybierz jeden:"
+EJECT_QUESTION = "Czy chcesz wysunąć aparat?"
+EJECT_REMINDER = "Wysuń aparat przed odłączeniem kabla."
+NOTHING_TO_CLEAR = "Na karcie nie ma nic do usunięcia."
+FULL_CLEAR_CHECKBOX = "Wyczyść wszystko — także niezgrane i nieobsługiwane pliki"
+CLEAR_CONFIRM_QUESTION = "Usunąć?"
+CHECKING_CARD = "Sprawdzam, co jest na karcie…"
 
 
 def plural(count: int, one: str, few: str, many: str) -> str:
@@ -67,14 +76,60 @@ def import_summary(report: ImportReport) -> str:
     return "\n".join(lines)
 
 
+def post_import_clear_question(report: ImportReport) -> str:
+    return (
+        f"Zgrano: nowe {len(report.imported)}, już były {len(report.known)}, "
+        f"pominięte {len(report.skipped)}.\n\n{CLEAR_CARD_QUESTION}"
+    )
+
+
 def clear_summary(result: ClearResult) -> str:
     text = f"Usunięto z karty: {len(result.deleted)}"
     if result.kept:
-        text += (
-            f", zostawiono: {len(result.kept)} "
-            "(nie ma ich w bibliotece — np. zostały z niej usunięte)"
-        )
+        text += f", zostało: {len(result.kept)}"
     return text
+
+
+def clear_confirmation(plan: ClearPlan) -> str:
+    """Concrete numbers for the Clear camera confirmation (normal or Full clear)."""
+    not_imported = plan.count(ClearStatus.NOT_IMPORTED)
+    skipped = plan.count(ClearStatus.SKIPPED)
+    if plan.everything:
+        lines = [f"Usunę z aparatu wszystko z folderu DCIM: {files(len(plan.to_delete))}."]
+        if not_imported:
+            lines.append(
+                f"W tym {plural(not_imported, 'niezgrany', 'niezgrane', 'niezgranych')} "
+                "— tych zdjęć i filmów nie ma w bibliotece!"
+            )
+        lines.append("Foldery w aparacie zostaną.")
+        return "\n".join(lines)
+    lines = [f"Usunę z aparatu: {files(len(plan.to_delete))} (już zgrane)."]
+    if not_imported:
+        lines.append(
+            f"Zostanie: {plural(not_imported, 'niezgrany', 'niezgrane', 'niezgranych')} "
+            "— najpierw kliknij Zgraj zdjęcia."
+        )
+    if skipped:
+        unsupported = plural(
+            skipped, "nieobsługiwany plik", "nieobsługiwane pliki", "nieobsługiwanych plików"
+        )
+        lines.append(f"Zostanie też: {unsupported}.")
+    return "\n".join(lines)
+
+
+def full_clear_warning(not_imported: int) -> str:
+    """Second warning before a Full clear destroys media that was never imported."""
+    if not_imported == 1:
+        body = "1 zdjęcie lub film NIE zostało zgrane i zostanie bezpowrotnie usunięte"
+    elif not_imported % 10 in (2, 3, 4) and not_imported % 100 not in (12, 13, 14):
+        body = (
+            f"{not_imported} zdjęcia lub filmy NIE zostały zgrane i zostaną bezpowrotnie usunięte"
+        )
+    else:
+        body = (
+            f"{not_imported} zdjęć i filmów NIE zostało zgranych i zostanie bezpowrotnie usuniętych"
+        )
+    return f"Uwaga: {body}. Usunąć wszystko?"
 
 
 def reorganize_preview(plan: ReorganizePlan) -> str:
@@ -103,6 +158,11 @@ def error_message(error: BynioKameraError) -> str:
         return (
             f"Za mało miejsca na dysku: potrzeba {human_size(error.needed)}, "
             f"wolne {human_size(error.free)}."
+        )
+    if isinstance(error, LibraryUnavailableError):
+        return (
+            f"Folder ze zdjęciami jest niedostępny: {error.path}. "
+            "Podłącz dysk z biblioteką i spróbuj ponownie. Nic nie zostało usunięte."
         )
     if isinstance(error, ClearCardRefusedError):
         return "Nie wyczyszczę karty, bo podczas zgrywania wystąpiły błędy."
