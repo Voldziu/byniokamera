@@ -220,17 +220,56 @@ class _Applier:
                 try:
                     self._move(current, move.target, move.file.sha256)
                 except OSError as exc:
-                    self.result.failures.append(FailedFile(source, str(exc)))
+                    self._give_up(move, current, str(exc))
                     continue
                 self._index(move.file, move.target)
                 self.result.moved += 1
-            if len(waiting) == len(pending):
-                # A cycle (files occupying each other's names): park one aside.
-                move, current = waiting[0]
-                parked = self._parking_spot(current)
-                self._move(current, parked, move.file.sha256)
-                waiting[0] = (move, parked)
+            if waiting and len(waiting) == len(pending):
+                waiting = self._break_deadlock(waiting)
             pending = waiting
+
+    def _break_deadlock(
+        self, waiting: list[tuple[PlannedMove, PurePosixPath]]
+    ) -> list[tuple[PlannedMove, PurePosixPath]]:
+        """Unblock moves whose targets are all occupied.
+
+        A target occupied by a file outside the plan (it appeared after planning)
+        is never touched: that move fails and its file stays put, still indexed.
+        Targets occupied by other pending files form a name cycle, broken by
+        parking one of those files under a temporary name.
+        """
+        remaining = list(waiting)
+        while True:
+            currents = {_key(current) for _, current in remaining}
+            blocked = [item for item in remaining if _key(item[0].target) not in currents]
+            if not blocked:
+                break
+            for move, current in blocked:
+                logger.warning("Target %s is occupied; leaving %s in place", move.target, current)
+                self._give_up(move, current, f"{move.target} is already taken")
+            remaining = [item for item in remaining if item not in blocked]
+        # Every remaining target is held by another remaining file, so they form at
+        # least one cycle; parking a file whose spot is someone's target breaks it.
+        targets = {_key(move.target) for move, _ in remaining}
+        for position, (move, current) in enumerate(remaining):
+            if _key(current) not in targets:
+                continue
+            spot = self._parking_spot(current)
+            try:
+                self._move(current, spot, move.file.sha256)
+            except OSError as exc:
+                self._give_up(move, current, str(exc))
+                return remaining[:position] + remaining[position + 1 :]
+            remaining[position] = (move, spot)
+            return remaining
+        for move, current in remaining:  # unreachable in theory; never loop forever
+            self._give_up(move, current, f"{move.target} is already taken")
+        return []
+
+    def _give_up(self, move: PlannedMove, current: PurePosixPath, reason: str) -> None:
+        """Record a failed move; the file stays where it is but remains indexed."""
+        self.result.failures.append(FailedFile(self.root / current, reason))
+        self._index(move.file, current)
 
     def _parking_spot(self, current: PurePosixPath) -> PurePosixPath:
         number = 1

@@ -194,3 +194,38 @@ def test_uppercase_extension_is_lowercased_in_place(library_root: Path) -> None:
     assert set(snapshot(library_root)) == {"2026/2026-12-30/2026-12-30_14-30-12.jpg"}
     assert [p.name for p in day.iterdir()] == ["2026-12-30_14-30-12.jpg"]
     assert (day / "2026-12-30_14-30-12.jpg").read_bytes() == content
+
+
+def test_target_taken_after_planning_is_reported_not_overwritten(library_root: Path) -> None:
+    write_photo(library_root / "Stare" / "IMG_0001.JPG", seed=1, birth=T)
+    library = Library.open(library_root)
+    plan = library.plan_reorganize()
+    (move,) = plan.moves
+    intruder = library_root / move.target
+    intruder.parent.mkdir(parents=True)
+    intruder.write_bytes(b"appeared after planning")
+
+    result = library.apply_reorganize(plan)
+
+    assert intruder.read_bytes() == b"appeared after planning"
+    assert len(result.failures) == 1
+    assert len(snapshot(library_root)) == 2, "nothing was lost or overwritten"
+    assert (library_root / "Stare" / "IMG_0001.JPG").exists(), "left in place, not renamed"
+
+
+def test_chain_behind_a_blocked_target_terminates(library_root: Path) -> None:
+    # B wants A's spot; A wants a spot taken by a file that appears after planning.
+    day = library_root / "2026" / "2026-05-01"
+    write_photo(
+        day / "2026-05-01_08-00-00.jpg", seed=1, birth=datetime(2026, 5, 1, 8, 0, 0, 900_000)
+    )
+    write_photo(day / "x.jpg", seed=2, birth=datetime(2026, 5, 1, 8, 0, 0, 100_000))
+    library = Library.open(library_root)
+    plan = library.plan_reorganize()
+    (day / "2026-05-01_08-00-00_2.jpg").write_bytes(b"intruder")
+
+    result = library.apply_reorganize(plan)
+
+    assert len(result.failures) == 2
+    assert (day / "2026-05-01_08-00-00_2.jpg").read_bytes() == b"intruder"
+    assert len(snapshot(library_root)) == 3
