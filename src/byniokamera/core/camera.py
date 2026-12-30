@@ -4,6 +4,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from byniokamera.core.media import is_media, iter_visible_files
 from byniokamera.core.models import Camera
 from byniokamera.utils.logger import get_logger
 
@@ -31,6 +32,14 @@ def find_cameras(volumes_root: Path = DEFAULT_VOLUMES_ROOT) -> list[Camera]:
         except OSError:
             continue
     return cameras
+
+
+def count_media(camera: Camera) -> int:
+    """Number of candidate photos and videos on the Camera (for the status line)."""
+    try:
+        return sum(1 for path in iter_visible_files(camera.dcim) if is_media(path))
+    except OSError:
+        return 0
 
 
 def camera_at(path: Path) -> Camera | None:

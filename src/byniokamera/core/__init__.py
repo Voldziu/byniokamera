@@ -1,6 +1,12 @@
 """Core façade. Frontends import only from this module."""
 
-from byniokamera.core.camera import DEFAULT_VOLUMES_ROOT, camera_at, eject, find_cameras
+from byniokamera.core.camera import (
+    DEFAULT_VOLUMES_ROOT,
+    camera_at,
+    count_media,
+    eject,
+    find_cameras,
+)
 from byniokamera.core.config import DEFAULT_LIBRARY, Config, load_config, save_config
 from byniokamera.core.errors import (
     BynioKameraError,
@@ -36,6 +42,7 @@ __all__ = [
     "ReorganizeResult",
     "ScanResult",
     "camera_at",
+    "count_media",
     "eject",
     "find_cameras",
     "load_config",
