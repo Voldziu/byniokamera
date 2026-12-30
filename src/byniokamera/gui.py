@@ -1,6 +1,6 @@
 """Tkinter GUI: one window, one big button. A thin layer over the core façade.
 
-Long work (import, clear card, eject, reorganize) runs in a worker thread. Tk is
+Long work (import, clear, eject, reorganize) runs in a worker thread. Tk is
 not thread-safe, so workers never touch widgets: they put callables on a queue
 that the Tk thread drains every 100 ms.
 """
@@ -21,10 +21,13 @@ from byniokamera.core import (
     DEFAULT_LIBRARY,
     BynioKameraError,
     Camera,
+    ClearPlan,
     ClearResult,
+    ClearStatus,
     Config,
     ImportReport,
     Library,
+    LibraryUnavailableError,
     ReorganizePlan,
     ReorganizeResult,
     count_media,
@@ -49,7 +52,9 @@ class App:
         self.root = root
         self.events: queue.Queue[Callable[[], None]] = queue.Queue()
         self.library: Library | None = None
+        self._configured_library: Path | None = None
         self.busy = False
+        self._cameras: list[Camera] = []
         self._media_counts: dict[Path, int] = {}
         self._build()
         self.root.after(QUEUE_POLL_MS, self._drain_events)
@@ -66,7 +71,7 @@ class App:
             self.root.iconphoto(True, str(self._icon))  # noqa: FBT003 - Tk API
         except tk.TclError:
             logger.warning("Could not set the window icon", exc_info=True)
-        self.root.geometry("560x460")
+        self.root.geometry("560x520")
         self.root.minsize(480, 400)
         style = ttk.Style(self.root)
         style.configure("Big.TButton", font=("Helvetica", 22, "bold"), padding=(24, 18))
@@ -82,7 +87,19 @@ class App:
         self.import_button = ttk.Button(
             frame, text="Zgraj zdjęcia", style="Big.TButton", command=self._on_import
         )
-        self.import_button.pack(fill=tk.X, pady=(18, 14))
+        self.import_button.pack(fill=tk.X, pady=(18, 8))
+
+        actions = ttk.Frame(frame)
+        actions.pack(fill=tk.X, pady=(0, 14))
+        actions.columnconfigure((0, 1), weight=1, uniform="actions")
+        self.clear_button = ttk.Button(
+            actions, text="Wyczyść aparat", command=self._on_clear, state=tk.DISABLED
+        )
+        self.clear_button.grid(row=0, column=0, sticky=tk.EW, padx=(0, 4))
+        self.eject_button = ttk.Button(
+            actions, text="Wysuń aparat", command=self._on_eject, state=tk.DISABLED
+        )
+        self.eject_button.grid(row=0, column=1, sticky=tk.EW, padx=(4, 0))
 
         self.progress = ttk.Progressbar(frame, mode="determinate", maximum=1)
         self.progress.pack(fill=tk.X)
@@ -116,6 +133,17 @@ class App:
     def _set_busy(self, *, busy: bool) -> None:
         self.busy = busy
         self.import_button.configure(state=tk.DISABLED if busy else tk.NORMAL)
+        self._update_action_buttons()
+
+    def _update_action_buttons(self) -> None:
+        """Clear/eject need a connected Camera and an idle app."""
+        state = tk.NORMAL if self._cameras and not self.busy else tk.DISABLED
+        self.clear_button.configure(state=state)
+        self.eject_button.configure(state=state)
+
+    def _repaint(self) -> None:
+        """Let Tk redraw the window before a modal dialog blocks the event loop."""
+        self.root.update_idletasks()
 
     def _show_progress(self, done: int, total: int) -> None:
         self.progress.configure(maximum=max(total, 1), value=done)
@@ -165,6 +193,8 @@ class App:
     def _refresh_status(self) -> None:
         try:
             cameras = find_cameras()
+            self._cameras = cameras
+            self._update_action_buttons()
             if not self.busy:
                 self.status.set(self._status_text(cameras))
         except Exception:
@@ -193,8 +223,12 @@ class App:
         if config is None:
             self._first_run()
             return
+        self._configured_library = config.library
         try:
-            self.library = Library.open(config.library)
+            self.library = Library.open(config.library, create=False)
+        except LibraryUnavailableError as error:
+            # E.g. the external Library disk is not connected: keep the setting.
+            self._set_summary(messages.error_message(error))
         except OSError:
             logger.exception("Cannot open library %s", config.library)
             messagebox.showwarning(
@@ -230,6 +264,7 @@ class App:
             return
         save_config(Config(library=library.root))
         self.library = library
+        self._configured_library = library.root
         self._set_summary(f"Folder ze zdjęciami: {library.root}")
         self._reorganize(library)
 
@@ -279,18 +314,36 @@ class App:
 
     # --- import ---------------------------------------------------------
 
-    def _on_import(self) -> None:
-        if self.busy:
-            return
-        library = self.library
-        if library is None:
+    def _require_library(self) -> Library | None:
+        """The open Library; retried if its disk was missing at startup."""
+        if self.library is not None:
+            return self.library
+        if self._configured_library is None:
             self._first_run()
-            return
+            return None
+        try:
+            self.library = Library.open(self._configured_library, create=False)
+        except LibraryUnavailableError as error:
+            message = messages.error_message(error)
+            self._set_summary(message)
+            messagebox.showerror(TITLE, message, parent=self.root)
+            return None
+        return self.library
+
+    def _choose_camera(self, action: str) -> Camera | None:
         cameras = find_cameras()
         if not cameras:
             messagebox.showinfo(TITLE, messages.NO_CAMERA, parent=self.root)
+            return None
+        return cameras[0] if len(cameras) == 1 else self._pick_camera(cameras, action)
+
+    def _on_import(self) -> None:
+        if self.busy:
             return
-        camera = cameras[0] if len(cameras) == 1 else self._pick_camera(cameras)
+        library = self._require_library()
+        if library is None:
+            return
+        camera = self._choose_camera("Zgraj")
         if camera is None:
             return
         self.open_button.pack_forget()
@@ -301,7 +354,7 @@ class App:
             lambda report: self._after_import(library, camera, report),
         )
 
-    def _pick_camera(self, cameras: list[Camera]) -> Camera | None:
+    def _pick_camera(self, cameras: list[Camera], action: str) -> Camera | None:
         dialog = tk.Toplevel(self.root)
         dialog.title("Wybierz aparat")
         dialog.transient(self.root)
@@ -324,7 +377,7 @@ class App:
 
         buttons = ttk.Frame(dialog, padding=12)
         buttons.pack(fill=tk.X)
-        ttk.Button(buttons, text="Zgraj", command=accept).pack(side=tk.RIGHT)
+        ttk.Button(buttons, text=action, command=accept).pack(side=tk.RIGHT)
         ttk.Button(buttons, text="Anuluj", command=dialog.destroy).pack(side=tk.RIGHT, padx=8)
         self.root.wait_window(dialog)
         return result[0] if result else None
@@ -332,13 +385,17 @@ class App:
     def _after_import(self, library: Library, camera: Camera, report: ImportReport) -> None:
         self._set_summary(messages.import_summary(report))
         self._media_counts.pop(camera.root, None)
-        if report.failures:
-            # Keep the camera mounted so the user can try again; never offer clearing.
+        self._show_open_button()
+        if not report.ok:
+            # Keep the camera mounted so the user can try again; ask nothing.
             self._append_summary("Spróbuj zgrać jeszcze raz. Karta nie została wyczyszczona.")
-            self._show_open_button()
             return
+        self._repaint()
         clear = bool(report.clearable) and messagebox.askyesno(
-            TITLE, messages.CLEAR_CARD_QUESTION, default=messagebox.YES, parent=self.root
+            TITLE,
+            messages.post_import_clear_question(report),
+            default=messagebox.YES,
+            parent=self.root,
         )
         if clear:
             self._in_background(
@@ -346,18 +403,94 @@ class App:
                 lambda result: self._after_clear(camera, result),
             )
         else:
-            self._eject(camera)
+            self._ask_eject(camera)
+
+    # --- clear camera ---------------------------------------------------
+
+    def _on_clear(self) -> None:
+        if self.busy:
+            return
+        library = self._require_library()
+        if library is None:
+            return
+        camera = self._choose_camera("Wyczyść")
+        if camera is None:
+            return
+        self.open_button.pack_forget()
+        self._set_summary(messages.CHECKING_CARD)
+        self._show_progress(0, 0)
+        self._in_background(
+            lambda: library.plan_clear(camera, on_progress=self._progress_from_worker),
+            lambda plan: self._confirm_clear(library, camera, plan),
+        )
+
+    def _confirm_clear(self, library: Library, camera: Camera, plan: ClearPlan) -> None:
+        if not plan.with_everything(everything=True).to_delete:
+            self._append_summary(messages.NOTHING_TO_CLEAR)
+            messagebox.showinfo(TITLE, messages.NOTHING_TO_CLEAR, parent=self.root)
+            return
+        self._repaint()
+        dialog = ConfirmDialog(
+            self.root,
+            title="Wyczyść aparat",
+            describe=lambda everything: messages.clear_confirmation(
+                plan.with_everything(everything=everything)
+            ),
+            can_confirm=lambda everything: bool(
+                plan.with_everything(everything=everything).to_delete
+            ),
+            confirm_label="Usuń",
+            checkbox=messages.FULL_CLEAR_CHECKBOX,
+        )
+        if not dialog.confirmed:
+            self._append_summary("Anulowano. Nic nie zostało usunięte.")
+            return
+        chosen = plan.with_everything(everything=dialog.checked)
+        if chosen.needs_destructive_confirmation:
+            warning = ConfirmDialog(
+                self.root,
+                title="Uwaga",
+                describe=lambda _checked: messages.full_clear_warning(
+                    chosen.count(ClearStatus.NOT_IMPORTED)
+                ),
+                confirm_label="Usuń wszystko",
+            )
+            if not warning.confirmed:
+                self._append_summary("Anulowano. Nic nie zostało usunięte.")
+                return
+        self._in_background(
+            lambda: library.apply_clear(chosen),
+            lambda result: self._after_clear(camera, result),
+        )
 
     def _after_clear(self, camera: Camera, result: ClearResult) -> None:
+        self._media_counts.pop(camera.root, None)
         self._append_summary(messages.clear_summary(result))
-        self._eject(camera)
+        self._ask_eject(camera)
+
+    # --- eject ----------------------------------------------------------
+
+    def _ask_eject(self, camera: Camera) -> None:
+        self._repaint()
+        if messagebox.askyesno(
+            TITLE, messages.EJECT_QUESTION, default=messagebox.YES, parent=self.root
+        ):
+            self._eject(camera)
+        else:
+            self._append_summary(messages.EJECT_REMINDER)
+
+    def _on_eject(self) -> None:
+        if self.busy:
+            return
+        camera = self._choose_camera("Wysuń")
+        if camera is not None:
+            self._eject(camera)
 
     def _eject(self, camera: Camera) -> None:
         self._in_background(lambda: eject(camera), self._after_eject)
 
     def _after_eject(self, ejected: bool) -> None:  # noqa: FBT001 - callback signature
         self._append_summary(messages.EJECTED if ejected else messages.EJECT_FAILED)
-        self._show_open_button()
 
     def _show_open_button(self) -> None:
         self.open_button.pack(side=tk.LEFT)
@@ -365,6 +498,66 @@ class App:
     def _open_folder(self) -> None:
         if self.library is not None:
             subprocess.run(["/usr/bin/open", str(self.library.root)], check=False)
+
+
+class ConfirmDialog:
+    """A modal confirmation with an optional checkbox; "Anuluj" is the default.
+
+    macOS message boxes cannot hold a checkbox, hence this small Tk dialog.
+    Enter and Escape both cancel; only a click on the confirm button confirms.
+    """
+
+    def __init__(
+        self,
+        parent: tk.Tk,
+        *,
+        title: str,
+        describe: Callable[[bool], str],
+        confirm_label: str,
+        can_confirm: Callable[[bool], bool] | None = None,
+        checkbox: str | None = None,
+    ) -> None:
+        self.confirmed = False
+        self.checked = False
+        self._describe = describe
+        self._can_confirm = can_confirm or (lambda _checked: True)
+        self._dialog = tk.Toplevel(parent)
+        self._dialog.title(title)
+        self._dialog.transient(parent)
+        self._dialog.resizable(width=False, height=False)
+        body = ttk.Frame(self._dialog, padding=18)
+        body.pack(fill=tk.BOTH, expand=True)
+        self._text = tk.StringVar(value="")  # filled by _on_toggle
+        ttk.Label(
+            body, textvariable=self._text, wraplength=420, justify=tk.LEFT, font=("Helvetica", 13)
+        ).pack(anchor=tk.W, pady=(0, 12))
+        self._check = tk.BooleanVar(value=False)  # unchecked every time the dialog opens
+        if checkbox is not None:
+            ttk.Checkbutton(
+                body, text=checkbox, variable=self._check, command=self._on_toggle
+            ).pack(anchor=tk.W, pady=(0, 12))
+        buttons = ttk.Frame(body)
+        buttons.pack(fill=tk.X)
+        cancel = ttk.Button(buttons, text="Anuluj", command=self._dialog.destroy, default=tk.ACTIVE)
+        cancel.pack(side=tk.RIGHT)
+        self._confirm = ttk.Button(buttons, text=confirm_label, command=self._on_confirm)
+        self._confirm.pack(side=tk.RIGHT, padx=8)
+        self._on_toggle()
+        self._dialog.bind("<Return>", lambda _event: self._dialog.destroy())
+        self._dialog.bind("<Escape>", lambda _event: self._dialog.destroy())
+        self._dialog.grab_set()
+        cancel.focus_set()
+        parent.wait_window(self._dialog)
+
+    def _on_toggle(self) -> None:
+        checked = self._check.get()
+        self._text.set(self._describe(checked))
+        self._confirm.configure(state=tk.NORMAL if self._can_confirm(checked) else tk.DISABLED)
+
+    def _on_confirm(self) -> None:
+        self.confirmed = True
+        self.checked = self._check.get()
+        self._dialog.destroy()
 
 
 def main() -> int:

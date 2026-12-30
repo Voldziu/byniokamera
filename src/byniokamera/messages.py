@@ -83,10 +83,19 @@ def post_import_clear_question(report: ImportReport) -> str:
     )
 
 
+def _hidden(count: int) -> str:
+    return plural(count, "ukryty plik macOS", "ukryte pliki macOS", "ukrytych plików macOS")
+
+
 def clear_summary(result: ClearResult) -> str:
-    text = f"Usunięto z karty: {len(result.deleted)}"
+    """Counts what the user can see; hidden macOS helper files are mentioned apart."""
+    visible = [item for item in result.deleted if item.status is not ClearStatus.JUNK]
+    hidden = len(result.deleted) - len(visible)
+    text = f"Usunięto z karty: {len(visible)}"
     if result.kept:
         text += f", zostało: {len(result.kept)}"
+    if hidden:
+        text += f" (oraz {_hidden(hidden)})"
     return text
 
 
@@ -95,7 +104,12 @@ def clear_confirmation(plan: ClearPlan) -> str:
     not_imported = plan.count(ClearStatus.NOT_IMPORTED)
     skipped = plan.count(ClearStatus.SKIPPED)
     if plan.everything:
-        lines = [f"Usunę z aparatu wszystko z folderu DCIM: {files(len(plan.to_delete))}."]
+        hidden = plan.count(ClearStatus.JUNK)
+        visible = len(plan.to_delete) - hidden
+        everything = f"Usunę z aparatu wszystko z folderu DCIM: {files(visible)}"
+        if hidden:
+            everything += f" (oraz {_hidden(hidden)})"
+        lines = [f"{everything}."]
         if not_imported:
             lines.append(
                 f"W tym {plural(not_imported, 'niezgrany', 'niezgrane', 'niezgranych')} "
