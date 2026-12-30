@@ -62,7 +62,7 @@ quote-style = "double"
 python_version = "3.13"
 strict = true
 mypy_path = "src"
-files = ["src", "tests"]
+files = ["src", "tests", "scripts"]
 warn_unreachable = true
 
 # --- pytest -----------------------------------------------------------------

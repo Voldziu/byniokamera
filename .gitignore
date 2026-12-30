@@ -18,3 +18,6 @@ htmlcov/
 
 # Local artifacts
 *.dmg
+
+# Generated icon and fake-camera image
+build/

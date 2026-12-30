@@ -7,7 +7,7 @@ and minimal Motion-JPEG AVI files with a correct ``avih`` header.
 import io
 import os
 import struct
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -163,3 +163,90 @@ def write_video(
     path.write_bytes(avi_bytes(seed, frames=frames, fps=fps))
     set_times(path, birth=birth, mtime=mtime)
     return path
+
+
+_FAT_DEFAULT = datetime(1980, 1, 1)
+
+
+def populate_sample_card(root: Path) -> list[str]:
+    """Fill a Card with a representative sample set; return one line per file.
+
+    Covers: a same-second burst, valid / missing / malformed EXIF, implausible
+    (FAT default) creation dates, an AVI dated by mtime minus duration, a
+    suspicious 2019 date, a duplicate in a nested folder, an unsupported file
+    and macOS junk files.
+    """
+    photos = root / "DCIM" / "PHOTO"
+    videos = root / "DCIM" / "VIDEO"
+    day = datetime(2026, 12, 29, 10, 0, 0)
+    created: list[tuple[Path, str]] = []
+
+    def note(path: Path, description: str) -> None:
+        created.append((path, description))
+
+    note(
+        write_photo(
+            photos / "DSC_0001.JPG",
+            seed=101,
+            birth=day,
+            mtime=day,
+            exif=ExifVariant.VALID,
+            exif_time=day,
+        ),
+        "birthtime 2026-12-29 10:00:00, valid EXIF",
+    )
+    burst = day.replace(microsecond=600_000)
+    note(
+        write_photo(photos / "DSC_0002.JPG", seed=102, birth=burst, mtime=burst),
+        "birthtime 2026-12-29 10:00:00.6 (same second), no EXIF",
+    )
+    malformed = datetime(2026, 12, 29, 11, 30, 15)
+    note(
+        write_photo(
+            photos / "DSC_0003.JPG",
+            seed=103,
+            birth=_FAT_DEFAULT,
+            mtime=malformed,
+            exif=ExifVariant.MALFORMED,
+            exif_time=malformed,
+        ),
+        "birthtime 1980 (implausible), malformed EXIF 2026:12:29:11:30:15",
+    )
+    late = datetime(2026, 12, 29, 12, 0, 0)
+    note(
+        write_photo(photos / "DSC_0004.JPG", seed=104, birth=_FAT_DEFAULT, mtime=late),
+        "birthtime 1980 (implausible), no EXIF, mtime 2026-12-29 12:00:00",
+    )
+    old = datetime(2019, 6, 1, 9, 0, 0)
+    note(
+        write_photo(photos / "DSC_0005.JPG", seed=105, birth=old, mtime=old),
+        "birthtime 2019-06-01 (suspicious: camera clock not set)",
+    )
+    clip_start = datetime(2026, 12, 29, 13, 0, 0)
+    note(
+        write_video(
+            videos / "VID_0001.AVI",
+            seed=201,
+            birth=clip_start,
+            mtime=clip_start + timedelta(seconds=2),
+            frames=60,
+        ),
+        "AVI, birthtime 2026-12-29 13:00:00",
+    )
+    stop = datetime(2026, 12, 29, 14, 0, 10)
+    note(
+        write_video(videos / "VID_0002.AVI", seed=202, birth=_FAT_DEFAULT, mtime=stop, frames=90),
+        "AVI, birthtime 1980, mtime 14:00:10 minus 3 s duration",
+    )
+    duplicate = root / "DCIM" / "100MEDIA" / "DSC_0001.JPG"
+    duplicate.parent.mkdir(parents=True, exist_ok=True)
+    duplicate.write_bytes((photos / "DSC_0001.JPG").read_bytes())
+    set_times(duplicate, birth=day, mtime=day)
+    note(duplicate, "identical copy of PHOTO/DSC_0001.JPG in a nested folder")
+    unsupported = root / "DCIM" / "MISC" / "settings.txt"
+    unsupported.parent.mkdir(parents=True, exist_ok=True)
+    unsupported.write_text("firmware=1.0\n")
+    note(unsupported, "unsupported file (skipped, never deleted)")
+    (photos / "._DSC_0001.JPG").write_bytes(b"\x00\x05\x16\x07AppleDouble")
+    note(photos / "._DSC_0001.JPG", "AppleDouble junk (ignored)")
+    return [f"{path.relative_to(root).as_posix()}: {text}" for path, text in created]
