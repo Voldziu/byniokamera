@@ -54,11 +54,35 @@ when something goes wrong.
    the status refreshes every 2 seconds.
 2. Click **Zgraj zdjęcia**. A progress bar shows "34 / 87".
 3. Read the summary: "Nowe: 52, już były: 35, pominięte: 2" (new, already known, skipped).
-4. Answer **"Wyczyścić kartę w aparacie?"** ("Clear the card in the camera?"). **Tak** (yes)
-   is the default. Only files that are verifiably in the library are deleted. The question
-   is not asked if anything went wrong.
-5. When "Możesz odłączyć aparat" ("You can unplug the camera") appears, unplug the cable.
+   It stays in the window behind the questions that follow.
+4. Answer **"Zgrano: nowe 52, już były 35, pominięte 2. Wyczyścić kartę w aparacie?"**
+   ("Clear the card in the camera?"). **Tak** (yes) is the default. Only photos and videos
+   the library knows are deleted; files never imported and unsupported files stay.
+5. Answer **"Czy chcesz wysunąć aparat?"** ("Eject the camera?"). With **Tak** the app ejects
+   it and shows "Możesz odłączyć aparat" ("You can unplug the camera"). With **Nie** it
+   reminds you: "Wysuń aparat przed odłączeniem kabla" ("Eject before unplugging").
    **Otwórz folder** opens the photos in Finder.
+
+If anything went wrong during the import, neither question is asked, so you can simply try
+again.
+
+**Wyczyść aparat** and **Wysuń aparat** (the two buttons under the big one) work at any time
+while a camera is connected:
+
+- **Wyczyść aparat** (clear camera) first checks the card (progress bar), then shows exactly
+  how many files will be deleted (those already in the library) and how many will stay
+  (not imported yet: click **Zgraj zdjęcia** first). **Anuluj** (cancel) is the default, and
+  Enter cancels.
+  - The **"Wyczyść wszystko — także niezgrane i nieobsługiwane pliki"** checkbox (clear
+    everything, including files not imported and unsupported files) empties the card's `DCIM`
+    folder completely, but keeps the folders. It is unchecked every time. If this would delete
+    photos or videos that were never imported, a second warning shows how many, again with
+    **Anuluj** as the default.
+  - Afterwards the app asks whether to eject the camera.
+- **Wysuń aparat** (eject camera) ejects it, e.g. after you answered **Nie** earlier.
+
+Clearing needs the library folder: if it is on an external disk that isn't connected, the app
+says so and deletes nothing.
 
 **First run:** the app asks where to keep the photos (default `~/Pictures/BynioKamera`). If
 that folder already contains photos copied by hand, it registers them so they are never
@@ -74,7 +98,7 @@ library). Rebuilding only ever adds knowledge, so deleted photos still won't com
 Good to know:
 
 - A photo you delete from the library is remembered and won't be imported again. If it is
-  still on the camera, it stays there ("zostawiono" / kept) until you delete it on the camera.
+  still on the camera, the next clear deletes it from the card as well.
 - If the camera is unplugged mid-import, nothing is broken: run the import again and it
   continues.
 - Only JPG and AVI files are copied. Other files stay on the card untouched.
@@ -104,10 +128,16 @@ uv run byniokamera import [--source PATH] [--library PATH] [--clear-card | --no-
 ```
 
 ```bash
+uv run byniokamera clear [--source PATH] [--library PATH] [--all] [--yes]
+```
+
+```bash
 uv run byniokamera reorganize [--library PATH] [--yes]
 ```
 
-Without `--source`, `import` finds the camera automatically. Without `--library`, the CLI uses
+`clear` prints what it would delete and asks first (twice with `--all` when never-imported
+media would be lost) unless `--yes` is given; it does not eject. Without `--source`, `import`
+and `clear` find the camera automatically. Without `--library`, the CLI uses
 the folder chosen in the app, or `~/Pictures/BynioKamera`.
 
 ## Development
@@ -171,3 +201,4 @@ re-mounts an existing image. The image is written to `build/fake-charmera.dmg`.
   - [0002: Copy, verify, then clear the card](docs/adr/0002-copy-verify-then-clear-card.md)
   - [0003: Library layout and capture time](docs/adr/0003-library-layout-and-capture-time.md)
   - [0004: Tkinter and a locally generated .app](docs/adr/0004-tkinter-and-locally-generated-app.md)
+  - [0005: Full clear deletes files, never formats](docs/adr/0005-full-clear-deletes-files-not-a-format.md)
