@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 
 from byniokamera.core import fsutil
 from byniokamera.core.index import Index, IndexEntry
-from byniokamera.core.media import scan_tree
+from byniokamera.core.media import is_suspicious, scan_tree
 from byniokamera.core.models import (
     Camera,
     FailedFile,
@@ -123,6 +123,8 @@ class Library:
                 )
             )
             report.imported.append(ImportedFile(media, final, digest))
+            if is_suspicious(media.capture_time):
+                report.suspicious.append(media)
             logger.info("Imported %s -> %s", media.relative_path, final)
         finally:
             part.unlink(missing_ok=True)

@@ -135,3 +135,22 @@ def test_identical_files_on_the_card_are_imported_once(
     assert len(report.imported) == 1
     assert len(report.known) == 1
     assert library_files(library_root) == {"2026/2026-12-30/2026-12-30_14-30-12.jpg"}
+
+
+def test_unsupported_files_are_skipped_and_hidden_files_ignored(
+    card: Path, camera: Camera, library: Library, library_root: Path
+) -> None:
+    photos = card / "DCIM" / "PHOTO"
+    write_photo(photos / "DSC_0001.JPG", seed=1, birth=T)
+    (photos / "._DSC_0001.JPG").write_bytes(b"\x00\x05\x16\x07 AppleDouble")
+    (photos / ".DS_Store").write_bytes(b"Bud1")
+    (card / "DCIM" / "MISC").mkdir()
+    (card / "DCIM" / "MISC" / "info.txt").write_text("firmware 1.0")
+    (photos / "CLIP.MOV").write_bytes(b"not handled")
+
+    report = library.import_from(camera)
+
+    assert sorted(path.name for path in report.skipped) == ["CLIP.MOV", "info.txt"]
+    assert len(report.imported) == 1
+    assert report.failures == []
+    assert library_files(library_root) == {"2026/2026-12-30/2026-12-30_14-30-12.jpg"}
