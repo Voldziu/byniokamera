@@ -20,6 +20,19 @@ CLOCK_HINT = "Ustaw datę i godzinę w aparacie (menu → ikona kalendarza → S
 CHOOSE_CAMERA = "Podłączono kilka aparatów. Wybierz jeden:"
 
 
+def plural(count: int, one: str, few: str, many: str) -> str:
+    """Polish plural: 1 plik, 2-4 pliki (but 12-14 plików), 5+ plików."""
+    if count == 1:
+        return f"{count} {one}"
+    if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14):
+        return f"{count} {few}"
+    return f"{count} {many}"
+
+
+def files(count: int) -> str:
+    return plural(count, "plik", "pliki", "plików")
+
+
 def human_size(size: int) -> str:
     """Format a byte count the Polish way, e.g. ``1,5 GB``."""
     value = float(size)
@@ -32,7 +45,7 @@ def human_size(size: int) -> str:
 
 
 def camera_status(camera: Camera, file_count: int) -> str:
-    return f"Aparat podłączony: {camera.name}, {file_count} plików"
+    return f"Aparat podłączony: {camera.name}, {files(file_count)}"
 
 
 def import_summary(report: ImportReport) -> str:
@@ -48,8 +61,8 @@ def import_summary(report: ImportReport) -> str:
         lines.extend(f"  • {failure.path.name}: {failure.reason}" for failure in report.failures)
     if report.suspicious:
         lines.append(
-            f"Uwaga: {len(report.suspicious)} plików ma podejrzaną datę "
-            f"(przed 2020 r. lub w przyszłości). {CLOCK_HINT}"
+            "Uwaga, podejrzana data (przed 2020 r. lub w przyszłości): "
+            f"{files(len(report.suspicious))}. {CLOCK_HINT}"
         )
     return "\n".join(lines)
 
@@ -65,10 +78,11 @@ def clear_summary(result: ClearResult) -> str:
 
 
 def reorganize_preview(plan: ReorganizePlan) -> str:
+    duplicates = plural(len(plan.duplicates), "duplikat", "duplikaty", "duplikatów")
     return (
-        f"Przeniosę i zmienię nazwy {len(plan.moves)} plików, "
-        f"znalazłem {len(plan.duplicates)} duplikatów (trafią do folderu _duplikaty). "
-        f"Bez zmian: {len(plan.unchanged)}."
+        f"Do przeniesienia i zmiany nazwy: {files(len(plan.moves))}. "
+        f"Znalezione duplikaty: {duplicates} (trafią do folderu _duplikaty). "
+        f"Bez zmian: {files(len(plan.unchanged))}."
     )
 
 

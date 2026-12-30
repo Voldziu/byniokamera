@@ -181,7 +181,9 @@ class App:
                 self._media_counts[camera.root] = count_media(camera)
         if len(cameras) == 1:
             return messages.camera_status(cameras[0], self._media_counts[cameras[0].root])
-        listed = ", ".join(f"{c.name} ({self._media_counts[c.root]})" for c in cameras)
+        listed = ", ".join(
+            f"{c.name} ({messages.files(self._media_counts[c.root])})" for c in cameras
+        )
         return f"Podłączone aparaty: {listed}"
 
     # --- first run and settings -----------------------------------------
@@ -310,7 +312,7 @@ class App:
         for number, camera in enumerate(cameras):
             ttk.Radiobutton(
                 dialog,
-                text=f"{camera.name}  ({self._media_counts.get(camera.root, 0)} plików)",
+                text=f"{camera.name}  ({messages.files(self._media_counts.get(camera.root, 0))})",
                 variable=choice,
                 value=number,
                 padding=(24, 4),
