@@ -1,11 +1,13 @@
 """The Library façade: the single entry point used by the CLI and the GUI."""
 
 import itertools
+import shutil
 import uuid
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
 from byniokamera.core import fsutil
+from byniokamera.core.errors import InsufficientSpaceError
 from byniokamera.core.index import Index, IndexEntry
 from byniokamera.core.media import is_suspicious, scan_tree
 from byniokamera.core.models import (
@@ -63,7 +65,9 @@ class Library:
         """Copy every unknown media file from ``camera`` into the Library."""
         progress = on_progress or _no_progress
         with fsutil.exclusive_lock(self.lock_path), Index.open(self.index_path) as index:
+            self._remove_leftover_parts()
             scan = self.scan(camera)
+            self._check_free_space(scan.total_size)
             report = ImportReport(camera=camera, skipped=list(scan.skipped))
             total = len(scan.media)
             created_dirs: list[Path] = []
@@ -76,6 +80,10 @@ class Library:
                     except OSError as exc:
                         logger.exception("Import of %s failed", media.path)
                         report.failures.append(FailedFile(media.path, str(exc)))
+                        if not camera.dcim.is_dir():
+                            logger.warning("Camera %s disappeared; aborting", camera.root)
+                            report.aborted = True
+                            break
             finally:
                 fsutil.remove_empty_dirs(created_dirs)
             progress(total, total, None)
@@ -87,6 +95,21 @@ class Library:
             len(report.failures),
         )
         return report
+
+    def _remove_leftover_parts(self) -> None:
+        for directory, dirnames, filenames in self.root.walk():
+            if directory == self.root and STATE_DIR_NAME in dirnames:
+                dirnames.remove(STATE_DIR_NAME)
+            for name in filenames:
+                if name.endswith(PART_SUFFIX):
+                    logger.info("Removing leftover %s", directory / name)
+                    (directory / name).unlink(missing_ok=True)
+
+    def _check_free_space(self, needed: int) -> None:
+        free = shutil.disk_usage(self.root).free
+        if needed > free:
+            logger.error("Not enough space: need %d, free %d", needed, free)
+            raise InsufficientSpaceError(needed=needed, free=free)
 
     def _import_one(
         self,
